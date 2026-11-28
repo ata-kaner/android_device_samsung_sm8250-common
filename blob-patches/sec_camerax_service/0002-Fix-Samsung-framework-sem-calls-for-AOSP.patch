@@ -1,0 +1,69 @@
+diff --git a/smali/com/samsung/android/camera/core2/node/Node.smali b/smali/com/samsung/android/camera/core2/node/Node.smali
+index a6b78f7..cdca992 100644
+--- a/smali/com/samsung/android/camera/core2/node/Node.smali
++++ b/smali/com/samsung/android/camera/core2/node/Node.smali
+@@ -455,9 +455,7 @@
+ 
+     sget-object v0, Lcom/samsung/android/camera/core2/util/DebugUtils;->c:Lcom/samsung/android/camera/core2/util/DebugUtils$DebugLevel;
+ 
+-    invoke-static {}, Landroid/os/Debug;->semIsProductDev()Z
+-
+-    move-result v0
++    const/4 v0, 0x0
+ 
+     xor-int/lit8 v0, v0, 0x1
+ 
+diff --git a/smali/com/samsung/android/camera/core2/node/NonDestructionNode.smali b/smali/com/samsung/android/camera/core2/node/NonDestructionNode.smali
+index fa4f085..1ff3bce 100644
+--- a/smali/com/samsung/android/camera/core2/node/NonDestructionNode.smali
++++ b/smali/com/samsung/android/camera/core2/node/NonDestructionNode.smali
+@@ -405,7 +405,7 @@
+ 
+     move-result-object v0
+ 
+-    invoke-static {}, Landroid/os/UserHandle;->semGetMyUserId()I
++    invoke-static {}, Landroid/os/UserHandle;->myUserId()I
+ 
+     move-result v1
+ 
+diff --git a/smali/com/samsung/android/camera/core2/processor/util/DBLog.smali b/smali/com/samsung/android/camera/core2/processor/util/DBLog.smali
+index 31d78cf..e896b42 100644
+--- a/smali/com/samsung/android/camera/core2/processor/util/DBLog.smali
++++ b/smali/com/samsung/android/camera/core2/processor/util/DBLog.smali
+@@ -74,7 +74,7 @@
+ 
+     invoke-static {v1, v2}, Lcom/samsung/android/camera/core2/processor/util/PLog;->i(Lcom/samsung/android/camera/core2/util/CLog$Tag;Ljava/lang/String;)V
+ 
+-    invoke-static {}, Landroid/os/UserHandle;->semGetMyUserId()I
++    invoke-static {}, Landroid/os/UserHandle;->myUserId()I
+ 
+     move-result v1
+ 
+diff --git a/smali/com/samsung/android/camera/core2/processor/util/SDCardStorageVolManager.smali b/smali/com/samsung/android/camera/core2/processor/util/SDCardStorageVolManager.smali
+index 886b405..77f926a 100644
+--- a/smali/com/samsung/android/camera/core2/processor/util/SDCardStorageVolManager.smali
++++ b/smali/com/samsung/android/camera/core2/processor/util/SDCardStorageVolManager.smali
+@@ -260,7 +260,7 @@
+ 
+     if-eqz v1, :cond_2
+ 
+-    invoke-virtual {v0}, Landroid/os/storage/StorageVolume;->semGetPath()Ljava/lang/String;
++    invoke-virtual {v0}, Landroid/os/storage/StorageVolume;->getPath()Ljava/lang/String;
+ 
+     move-result-object v1
+ 
+diff --git a/smali/com/samsung/android/camera/core2/util/DebugUtils.smali b/smali/com/samsung/android/camera/core2/util/DebugUtils.smali
+index f5290ed..6f7b128 100644
+--- a/smali/com/samsung/android/camera/core2/util/DebugUtils.smali
++++ b/smali/com/samsung/android/camera/core2/util/DebugUtils.smali
+@@ -2262,9 +2262,7 @@
+ 
+     if-eqz v0, :cond_1
+ 
+-    invoke-static {}, Landroid/os/Debug;->semIsProductDev()Z
+-
+-    move-result v0
++    const/4 v0, 0x0
+ 
+     if-eqz v0, :cond_0
+ 

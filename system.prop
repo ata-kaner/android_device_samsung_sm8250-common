@@ -1,4 +1,5 @@
 # Camera
+ro.camerax.extensions.enabled=true
 vendor.camera.aux.packagelist=org.codeaurora.snapcam,com.android.camera,org.lineageos.aperture,org.lineageos.aperture.dev
 
 # Dalvik

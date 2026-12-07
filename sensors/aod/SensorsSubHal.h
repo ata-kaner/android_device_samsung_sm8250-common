@@ -71,9 +71,14 @@ class SensorsSubHal : public ISensorsSubHal {
     };
 
     SensorInfo buildAodSensorInfo(int32_t handle) const;
+    SensorInfo buildAutoBrightnessSensorInfo(int32_t handle, const SensorInfo& baseLight) const;
     Result activateAod(bool enabled);
-    Result flushAod();
+    Result activateAutoBrightness(bool enabled);
+    Result flushSyntheticSensor(int32_t handle, bool enabled);
     Result injectHubCommand(int32_t hubHandle, const std::vector<uint8_t>& payload);
+    void maybeFeedSlpiBrightness(int32_t blLevel);
+    float compensateLux(float rawLux, int32_t* outBl, float* outNits, float* outLuma,
+                        float* outBleed, float* outCoeff);
     void forwardBackendEvents(const std::vector<Event>& events, ScopedWakelock wakelock);
     ScopedWakelock createBackendWakelock(bool lock);
     Return<void> forwardDynamicSensorsConnected(const hidl_vec<SensorInfo>& sensorInfos);
@@ -96,6 +101,20 @@ class SensorsSubHal : public ISensorsSubHal {
     bool mAodEnabled = false;
     bool mExternalHubEnabled = false;
     int32_t mLastBucket = -1;
+
+    int32_t mPhysicalLightHandle = -1;
+    int32_t mAutoBrHandle = -1;
+    bool mAutoBrEnabled = false;
+    bool mExternalPhysLightEnabled = false;
+    int32_t mMaxBacklight = 486;
+    int32_t mLastSlpiBr = -1;
+    float mLastRawLux = -1.0f;
+    float mLastOutLux = -1.0f;
+    float mLastNits = 0.0f;
+    float mLastLuma = 0.5f;
+    float mLastBleedLux = 0.0f;
+    float mLastLeakCoeff = 0.06f;
+    int32_t mLastBlLevel = -1;
 };
 
 }  // namespace aod

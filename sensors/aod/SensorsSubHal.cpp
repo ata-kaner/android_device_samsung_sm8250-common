@@ -5,14 +5,19 @@
 
 #include "SensorsSubHal.h"
 
+#include <android-base/file.h>
 #include <android-base/logging.h>
+#include <android-base/properties.h>
 #include <android-base/stringprintf.h>
 #include <dlfcn.h>
 #include <unistd.h>
 #include <utils/SystemClock.h>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <utility>
@@ -40,6 +45,109 @@ constexpr const char* kAodBrightnessSensorTypeString = "com.samsung.sensor.aod_b
 constexpr uint32_t kAodBrightnessSensorType =
         static_cast<uint32_t>(SensorType::DEVICE_PRIVATE_BASE) + 0x72;
 constexpr int32_t kDefaultAodHandle = 0x20001;
+
+constexpr const char* kPhysicalLightTypeString = "com.samsung.sensor.physical_light";
+constexpr uint32_t kPhysicalLightType =
+        static_cast<uint32_t>(SensorType::DEVICE_PRIVATE_BASE) + 0x3e;
+constexpr const char* kAutoBrightnessSensorName = "Samsung Auto Brightness Sensor";
+constexpr const char* kAutoBrightnessSensorTypeString = "com.samsung.sensor.auto_brightness";
+constexpr uint32_t kAutoBrightnessSensorType =
+        static_cast<uint32_t>(SensorType::DEVICE_PRIVATE_BASE) + 0x41;
+constexpr int32_t kDefaultAutoBrHandle = 0x20002;
+
+constexpr const char* kBacklightBrightnessPath = "/sys/class/backlight/panel0-backlight/brightness";
+constexpr const char* kBacklightMaxPath = "/sys/class/backlight/panel0-backlight/max_brightness";
+constexpr const char* kSlpiLightBrightnessPath = "/sys/class/sensors/light_sensor/brightness";
+constexpr const char* kScreenLumaProp = "sys.als.screen_luma";
+constexpr const char* kPersistLeakCoeffProp = "persist.vendor.als.leak_coeff";
+constexpr const char* kDefaultLeakCoeffProp = "ro.vendor.sensors.als_leak_coeff";
+constexpr const char* kSlpiBrFeedProp = "persist.vendor.als.slpi_br_feed";
+constexpr const char* kAlsDebugProp = "persist.vendor.als.debug";
+constexpr float kFallbackLeakCoeff = 0.06f;
+constexpr float kMinLuxDelta = 0.5f;
+
+struct BrightnessNitPoint {
+    float norm;
+    float nits;
+};
+
+// Matches r8q configs/display/displayconfig.xml screenBrightnessMap (0..486 -> 2..800 nits).
+constexpr std::array<BrightnessNitPoint, 15> kScreenBrightnessMap = {{
+        {0.0000f, 2.0f},
+        {0.0082f, 4.4f},
+        {0.0185f, 6.9f},
+        {0.0247f, 10.3f},
+        {0.0658f, 30.6f},
+        {0.2016f, 124.7f},
+        {0.3457f, 249.4f},
+        {0.4733f, 372.0f},
+        {0.5103f, 407.5f},
+        {0.5185f, 415.2f},
+        {0.5247f, 420.0f},
+        {0.5267f, 444.7f},
+        {0.5329f, 449.3f},
+        {0.5494f, 461.5f},
+        {1.0000f, 800.0f},
+}};
+
+bool readIntFromFile(const char* path, int32_t* outValue) {
+    std::string content;
+    if (!::android::base::ReadFileToString(path, &content)) {
+        return false;
+    }
+    char* end = nullptr;
+    const long val = std::strtol(content.c_str(), &end, 10);
+    if (end == content.c_str()) {
+        return false;
+    }
+    *outValue = static_cast<int32_t>(val);
+    return true;
+}
+
+float backlightToNits(int32_t blLevel, int32_t maxBl) {
+    if (blLevel <= 0 || maxBl <= 0) {
+        return 0.0f;
+    }
+    const float norm = std::clamp(static_cast<float>(blLevel) / static_cast<float>(maxBl),
+                                  0.0f, 1.0f);
+    for (size_t i = 1; i < kScreenBrightnessMap.size(); ++i) {
+        if (norm <= kScreenBrightnessMap[i].norm) {
+            const auto& p0 = kScreenBrightnessMap[i - 1];
+            const auto& p1 = kScreenBrightnessMap[i];
+            const float span = p1.norm - p0.norm;
+            if (span <= 0.0f) {
+                return p1.nits;
+            }
+            const float t = (norm - p0.norm) / span;
+            return p0.nits + t * (p1.nits - p0.nits);
+        }
+    }
+    return kScreenBrightnessMap.back().nits;
+}
+
+float readLeakCoeff() {
+    std::string prop = ::android::base::GetProperty(kPersistLeakCoeffProp, "");
+    if (prop.empty()) {
+        prop = ::android::base::GetProperty(kDefaultLeakCoeffProp, "");
+    }
+    if (prop.empty()) {
+        return kFallbackLeakCoeff;
+    }
+    char* end = nullptr;
+    const float val = std::strtof(prop.c_str(), &end);
+    if (end == prop.c_str() || !std::isfinite(val) || val < 0.0f) {
+        return kFallbackLeakCoeff;
+    }
+    return val;
+}
+
+float readScreenLuma() {
+    const int scaled = ::android::base::GetIntProperty(kScreenLumaProp, -1);
+    if (scaled < 0) {
+        return 0.5f;
+    }
+    return std::clamp(static_cast<float>(scaled) / 1000.0f, 0.0f, 1.0f);
+}
 
 // Samsung SensorHub / DevicePhysicalContextMonitor (DPCM) protocol constants.
 constexpr uint8_t kInstLibAdd = 0xB1;
@@ -142,6 +250,11 @@ SensorsSubHal::SensorsSubHal()
     }
 
     LOG(INFO) << "Loaded backend sub-HAL " << kBackendLibName << " (" << mBackend->getName() << ")";
+
+    int32_t maxBl = 0;
+    if (readIntFromFile(kBacklightMaxPath, &maxBl) && maxBl > 0) {
+        mMaxBacklight = maxBl;
+    }
 }
 
 SensorInfo SensorsSubHal::buildAodSensorInfo(int32_t handle) const {
@@ -165,12 +278,29 @@ SensorInfo SensorsSubHal::buildAodSensorInfo(int32_t handle) const {
     return info;
 }
 
+SensorInfo SensorsSubHal::buildAutoBrightnessSensorInfo(int32_t handle,
+                                                        const SensorInfo& baseLight) const {
+    SensorInfo info = baseLight;
+    info.sensorHandle = handle;
+    info.name = kAutoBrightnessSensorName;
+    info.vendor = "The LineageOS Project";
+    info.version = 1;
+    info.type = static_cast<SensorType>(kAutoBrightnessSensorType);
+    info.typeAsString = kAutoBrightnessSensorTypeString;
+    info.requiredPermission = "";
+    info.flags = static_cast<uint32_t>(SensorFlagBits::ON_CHANGE_MODE);
+    return info;
+}
+
 Return<void> SensorsSubHal::getSensorsList(ISensors::getSensorsList_cb callback) {
     return mBackend->getSensorsList([&](const hidl_vec<SensorInfo>& source) {
         std::vector<SensorInfo> sensors;
-        sensors.reserve(source.size() + 1);
+        sensors.reserve(source.size() + 2);
 
         int32_t sensorHubHandle = -1;
+        int32_t physicalLightHandle = -1;
+        bool hasNativeAutoBr = false;
+        SensorInfo physicalLightInfo = {};
         int32_t maxHandle = 0;
         for (const auto& sensor : source) {
             sensors.push_back(sensor);
@@ -179,10 +309,20 @@ Return<void> SensorsSubHal::getSensorsList(ISensors::getSensorsList_cb callback)
                 sensor.typeAsString == kSensorHubTypeString) {
                 sensorHubHandle = sensor.sensorHandle;
             }
+            if (static_cast<uint32_t>(sensor.type) == kPhysicalLightType ||
+                sensor.typeAsString == kPhysicalLightTypeString) {
+                physicalLightHandle = sensor.sensorHandle;
+                physicalLightInfo = sensor;
+            }
+            if (static_cast<uint32_t>(sensor.type) == kAutoBrightnessSensorType ||
+                sensor.typeAsString == kAutoBrightnessSensorTypeString) {
+                hasNativeAutoBr = true;
+            }
         }
 
         if (sensorHubHandle >= 0) {
             const int32_t aodHandle = std::max(maxHandle + 1, kDefaultAodHandle);
+            maxHandle = std::max(maxHandle, aodHandle);
             {
                 std::lock_guard<std::mutex> lock(mStateMutex);
                 mSensorHubHandle = sensorHubHandle;
@@ -195,6 +335,19 @@ Return<void> SensorsSubHal::getSensorsList(ISensors::getSensorsList_cb callback)
         } else {
             LOG(WARNING) << "Backend " << kBackendLibName << " did not expose "
                          << kSensorHubTypeString << "; AOD brightness sensor disabled";
+        }
+
+        if (physicalLightHandle >= 0 && !hasNativeAutoBr) {
+            const int32_t autoBrHandle = std::max(maxHandle + 1, kDefaultAutoBrHandle);
+            {
+                std::lock_guard<std::mutex> lock(mStateMutex);
+                mPhysicalLightHandle = physicalLightHandle;
+                mAutoBrHandle = autoBrHandle;
+            }
+            sensors.push_back(buildAutoBrightnessSensorInfo(autoBrHandle, physicalLightInfo));
+            LOG(INFO) << "Exposed " << kAutoBrightnessSensorTypeString
+                      << ::android::base::StringPrintf(" (handle=0x%x, physicalLightHandle=0x%x)",
+                                                       autoBrHandle, physicalLightHandle);
         }
 
         callback(sensors);
@@ -303,17 +456,119 @@ Result SensorsSubHal::activateAod(bool enabled) {
     return Result::OK;
 }
 
+Result SensorsSubHal::activateAutoBrightness(bool enabled) {
+    std::lock_guard<std::mutex> controlLock(mControlMutex);
+
+    int32_t physHandle = -1;
+    bool needActivate = false;
+    bool needDeactivate = false;
+    {
+        std::lock_guard<std::mutex> lock(mStateMutex);
+        physHandle = mPhysicalLightHandle;
+        if (physHandle < 0) {
+            return Result::INVALID_OPERATION;
+        }
+        if (mAutoBrEnabled == enabled) {
+            return Result::OK;
+        }
+        mAutoBrEnabled = enabled;
+        mLastOutLux = -1.0f;
+        mLastSlpiBr = -1;
+        needActivate = enabled && !mExternalPhysLightEnabled;
+        needDeactivate = !enabled && !mExternalPhysLightEnabled;
+    }
+
+    if (enabled) {
+        if (needActivate) {
+            Result r = mBackend->activate(physHandle, true);
+            if (r != Result::OK) {
+                LOG(ERROR) << "Failed to activate physical_light handle " << physHandle << ": "
+                           << static_cast<int32_t>(r);
+                std::lock_guard<std::mutex> lock(mStateMutex);
+                mAutoBrEnabled = false;
+                return r;
+            }
+        }
+        int32_t blLevel = 0;
+        if (readIntFromFile(kBacklightBrightnessPath, &blLevel)) {
+            maybeFeedSlpiBrightness(blLevel);
+        }
+        LOG(INFO) << "Activated compensated auto brightness sensor";
+        return Result::OK;
+    }
+
+    if (needDeactivate) {
+        (void)mBackend->activate(physHandle, false);
+    }
+    LOG(INFO) << "Deactivated compensated auto brightness sensor";
+    return Result::OK;
+}
+
+void SensorsSubHal::maybeFeedSlpiBrightness(int32_t blLevel) {
+    if (!::android::base::GetBoolProperty(kSlpiBrFeedProp, true)) {
+        return;
+    }
+    const int32_t slpiBr = std::clamp(blLevel, 0, 255);
+    {
+        std::lock_guard<std::mutex> lock(mStateMutex);
+        if (slpiBr == mLastSlpiBr) {
+            return;
+        }
+        mLastSlpiBr = slpiBr;
+    }
+    const std::string payload = ::android::base::StringPrintf("%03d\n", slpiBr);
+    if (!::android::base::WriteStringToFile(payload, kSlpiLightBrightnessPath)) {
+        PLOG(WARNING) << "Failed to write SLPI light brightness (" << slpiBr << ") to "
+                      << kSlpiLightBrightnessPath;
+    }
+}
+
+float SensorsSubHal::compensateLux(float rawLux, int32_t* outBl, float* outNits, float* outLuma,
+                                   float* outBleed, float* outCoeff) {
+    int32_t blLevel = 0;
+    if (!readIntFromFile(kBacklightBrightnessPath, &blLevel)) {
+        blLevel = 0;
+    }
+    maybeFeedSlpiBrightness(blLevel);
+
+    int32_t maxBl = 486;
+    {
+        std::lock_guard<std::mutex> lock(mStateMutex);
+        maxBl = mMaxBacklight;
+    }
+    const float nits = backlightToNits(blLevel, maxBl);
+    const float luma = readScreenLuma();
+    const float coeff = readLeakCoeff();
+    const float bleed = nits * luma * coeff;
+    const float compensated = std::max(0.0f, rawLux - bleed);
+
+    *outBl = blLevel;
+    *outNits = nits;
+    *outLuma = luma;
+    *outBleed = bleed;
+    *outCoeff = coeff;
+    return compensated;
+}
+
 Return<Result> SensorsSubHal::activate(int32_t sensorHandle, bool enabled) {
     int32_t aodHandle = -1;
     int32_t hubHandle = -1;
+    int32_t autoBrHandle = -1;
+    int32_t physHandle = -1;
     {
         std::lock_guard<std::mutex> lock(mStateMutex);
         aodHandle = mAodHandle;
         hubHandle = mSensorHubHandle;
+        autoBrHandle = mAutoBrHandle;
+        physHandle = mPhysicalLightHandle;
     }
 
     if (sensorHandle == aodHandle && aodHandle >= 0) {
         return activateAod(enabled);
+    }
+
+    if (sensorHandle == autoBrHandle && autoBrHandle >= 0) {
+        return activateAutoBrightness(enabled);
     }
 
     if (sensorHandle == hubHandle && hubHandle >= 0) {
@@ -333,30 +588,49 @@ Return<Result> SensorsSubHal::activate(int32_t sensorHandle, bool enabled) {
         return Result::OK;
     }
 
+    if (sensorHandle == physHandle && physHandle >= 0) {
+        std::lock_guard<std::mutex> controlLock(mControlMutex);
+        bool forwardToBackend = true;
+        {
+            std::lock_guard<std::mutex> lock(mStateMutex);
+            mExternalPhysLightEnabled = enabled;
+            if (!enabled && mAutoBrEnabled) {
+                // Keep physical_light active while auto_brightness consumes it.
+                forwardToBackend = false;
+            }
+        }
+        if (forwardToBackend) {
+            return mBackend->activate(sensorHandle, enabled);
+        }
+        return Result::OK;
+    }
+
     return mBackend->activate(sensorHandle, enabled);
 }
 
 Return<Result> SensorsSubHal::batch(int32_t sensorHandle, int64_t samplingPeriodNs,
                                     int64_t maxReportLatencyNs) {
     int32_t aodHandle = -1;
+    int32_t autoBrHandle = -1;
+    int32_t physHandle = -1;
     {
         std::lock_guard<std::mutex> lock(mStateMutex);
         aodHandle = mAodHandle;
+        autoBrHandle = mAutoBrHandle;
+        physHandle = mPhysicalLightHandle;
     }
     if (sensorHandle == aodHandle && aodHandle >= 0) {
         return Result::OK;
     }
+    if (sensorHandle == autoBrHandle && autoBrHandle >= 0 && physHandle >= 0) {
+        return mBackend->batch(physHandle, samplingPeriodNs, maxReportLatencyNs);
+    }
     return mBackend->batch(sensorHandle, samplingPeriodNs, maxReportLatencyNs);
 }
 
-Result SensorsSubHal::flushAod() {
-    int32_t aodHandle = -1;
-    {
-        std::lock_guard<std::mutex> lock(mStateMutex);
-        if (!mAodEnabled || mAodHandle < 0) {
-            return Result::BAD_VALUE;
-        }
-        aodHandle = mAodHandle;
+Result SensorsSubHal::flushSyntheticSensor(int32_t handle, bool enabled) {
+    if (!enabled || handle < 0) {
+        return Result::BAD_VALUE;
     }
 
     sp<IHalProxyCallback> callback;
@@ -370,7 +644,7 @@ Result SensorsSubHal::flushAod() {
 
     Event ev = {};
     ev.timestamp = 0;
-    ev.sensorHandle = aodHandle;
+    ev.sensorHandle = handle;
     ev.sensorType = SensorType::META_DATA;
     ev.u.meta.what = MetaDataEventType::META_DATA_FLUSH_COMPLETE;
     std::vector<Event> events = {ev};
@@ -380,23 +654,35 @@ Result SensorsSubHal::flushAod() {
 
 Return<Result> SensorsSubHal::flush(int32_t sensorHandle) {
     int32_t aodHandle = -1;
+    bool aodEnabled = false;
+    int32_t autoBrHandle = -1;
+    bool autoBrEnabled = false;
     {
         std::lock_guard<std::mutex> lock(mStateMutex);
         aodHandle = mAodHandle;
+        aodEnabled = mAodEnabled;
+        autoBrHandle = mAutoBrHandle;
+        autoBrEnabled = mAutoBrEnabled;
     }
     if (sensorHandle == aodHandle && aodHandle >= 0) {
-        return flushAod();
+        return flushSyntheticSensor(aodHandle, aodEnabled);
+    }
+    if (sensorHandle == autoBrHandle && autoBrHandle >= 0) {
+        return flushSyntheticSensor(autoBrHandle, autoBrEnabled);
     }
     return mBackend->flush(sensorHandle);
 }
 
 Return<Result> SensorsSubHal::injectSensorData(const Event& event) {
     int32_t aodHandle = -1;
+    int32_t autoBrHandle = -1;
     {
         std::lock_guard<std::mutex> lock(mStateMutex);
         aodHandle = mAodHandle;
+        autoBrHandle = mAutoBrHandle;
     }
-    if (event.sensorHandle == aodHandle && aodHandle >= 0) {
+    if ((event.sensorHandle == aodHandle && aodHandle >= 0) ||
+        (event.sensorHandle == autoBrHandle && autoBrHandle >= 0)) {
         return Result::INVALID_OPERATION;
     }
     return mBackend->injectSensorData(event);
@@ -415,11 +701,14 @@ Return<void> SensorsSubHal::configDirectReport(int32_t sensorHandle, int32_t cha
                                                RateLevel rate,
                                                ISensors::configDirectReport_cb callback) {
     int32_t aodHandle = -1;
+    int32_t autoBrHandle = -1;
     {
         std::lock_guard<std::mutex> lock(mStateMutex);
         aodHandle = mAodHandle;
+        autoBrHandle = mAutoBrHandle;
     }
-    if (sensorHandle == aodHandle && aodHandle >= 0) {
+    if ((sensorHandle == aodHandle && aodHandle >= 0) ||
+        (sensorHandle == autoBrHandle && autoBrHandle >= 0)) {
         callback(Result::BAD_VALUE, 0);
         return Void();
     }
@@ -434,9 +723,25 @@ std::string SensorsSubHal::dumpState() const {
             "  sensorhub_handle: 0x%x\n"
             "  aod_enabled: %d\n"
             "  external_hub_enabled: %d\n"
-            "  last_bucket: %d\n",
+            "  last_bucket: %d\n"
+            "Samsung Auto Brightness Sensor (Screen-Luminance Compensated):\n"
+            "  auto_br_handle: 0x%x\n"
+            "  physical_light_handle: 0x%x\n"
+            "  auto_br_enabled: %d\n"
+            "  external_phys_light_enabled: %d\n"
+            "  max_backlight: %d\n"
+            "  last_bl_level: %d\n"
+            "  last_slpi_br: %d\n"
+            "  last_nits: %.1f\n"
+            "  last_luma: %.3f\n"
+            "  last_leak_coeff: %.4f\n"
+            "  last_bleed_lux: %.2f\n"
+            "  last_raw_lux: %.2f\n"
+            "  last_out_lux: %.2f\n",
             mAodHandle, mSensorHubHandle, mAodEnabled ? 1 : 0, mExternalHubEnabled ? 1 : 0,
-            mLastBucket);
+            mLastBucket, mAutoBrHandle, mPhysicalLightHandle, mAutoBrEnabled ? 1 : 0,
+            mExternalPhysLightEnabled ? 1 : 0, mMaxBacklight, mLastBlLevel, mLastSlpiBr, mLastNits,
+            mLastLuma, mLastLeakCoeff, mLastBleedLux, mLastRawLux, mLastOutLux);
 }
 
 Return<void> SensorsSubHal::debug(const hidl_handle& fd, const hidl_vec<hidl_string>& args) {
@@ -464,6 +769,8 @@ Return<Result> SensorsSubHal::initialize(const sp<IHalProxyCallback>& halProxyCa
         std::lock_guard<std::mutex> controlLock(mControlMutex);
         int32_t hubHandle = -1;
         bool wasAodEnabled = false;
+        int32_t physHandle = -1;
+        bool wasAutoBrEnabled = false;
         {
             std::lock_guard<std::mutex> lock(mStateMutex);
             hubHandle = mSensorHubHandle;
@@ -471,10 +778,20 @@ Return<Result> SensorsSubHal::initialize(const sp<IHalProxyCallback>& halProxyCa
             mAodEnabled = false;
             mExternalHubEnabled = false;
             mLastBucket = -1;
+
+            physHandle = mPhysicalLightHandle;
+            wasAutoBrEnabled = mAutoBrEnabled;
+            mAutoBrEnabled = false;
+            mExternalPhysLightEnabled = false;
+            mLastOutLux = -1.0f;
+            mLastSlpiBr = -1;
         }
         if (wasAodEnabled && hubHandle >= 0) {
             (void)injectHubCommand(hubHandle, {kInstLibRemove, kTypeDpcm, 0x00, 0x00});
             (void)mBackend->activate(hubHandle, false);
+        }
+        if (wasAutoBrEnabled && physHandle >= 0) {
+            (void)mBackend->activate(physHandle, false);
         }
     }
 
@@ -500,15 +817,24 @@ void SensorsSubHal::forwardBackendEvents(const std::vector<Event>& events,
     int32_t hubHandle = -1;
     bool aodEnabled = false;
     bool externalHubEnabled = false;
+    int32_t autoBrHandle = -1;
+    int32_t physHandle = -1;
+    bool autoBrEnabled = false;
+    bool externalPhysEnabled = false;
     {
         std::lock_guard<std::mutex> lock(mStateMutex);
         aodHandle = mAodHandle;
         hubHandle = mSensorHubHandle;
         aodEnabled = mAodEnabled;
         externalHubEnabled = mExternalHubEnabled;
+        autoBrHandle = mAutoBrHandle;
+        physHandle = mPhysicalLightHandle;
+        autoBrEnabled = mAutoBrEnabled;
+        externalPhysEnabled = mExternalPhysLightEnabled;
     }
 
     std::vector<Event> aodEvents;
+    std::vector<Event> autoBrEvents;
     std::vector<Event> forwarded;
     forwarded.reserve(events.size());
 
@@ -544,11 +870,70 @@ void SensorsSubHal::forwardBackendEvents(const std::vector<Event>& events,
             }
             continue;
         }
+
+        if (static_cast<uint32_t>(ev.sensorType) == kPhysicalLightType ||
+            (physHandle >= 0 && ev.sensorHandle == physHandle)) {
+            if (static_cast<uint32_t>(ev.sensorType) == kPhysicalLightType && autoBrEnabled &&
+                autoBrHandle >= 0) {
+                const float rawLux = ev.u.data[0];
+                // Ignore Samsung Cam Lux sentinel values (-1.0f / -2.0f).
+                if (std::isfinite(rawLux) && rawLux >= 0.0f) {
+                    int32_t blLevel = 0;
+                    float nits = 0.0f;
+                    float luma = 0.5f;
+                    float bleed = 0.0f;
+                    float coeff = kFallbackLeakCoeff;
+                    const float outLux =
+                            compensateLux(rawLux, &blLevel, &nits, &luma, &bleed, &coeff);
+
+                    bool shouldEmit = false;
+                    {
+                        std::lock_guard<std::mutex> lock(mStateMutex);
+                        mLastRawLux = rawLux;
+                        mLastBlLevel = blLevel;
+                        mLastNits = nits;
+                        mLastLuma = luma;
+                        mLastBleedLux = bleed;
+                        mLastLeakCoeff = coeff;
+                        if (mAutoBrEnabled &&
+                            (mLastOutLux < 0.0f || std::fabs(outLux - mLastOutLux) >= kMinLuxDelta ||
+                             (outLux == 0.0f && mLastOutLux != 0.0f))) {
+                            mLastOutLux = outLux;
+                            shouldEmit = true;
+                        }
+                    }
+                    if (shouldEmit) {
+                        Event brEv = {};
+                        brEv.timestamp =
+                                ev.timestamp != 0 ? ev.timestamp : ::android::elapsedRealtimeNano();
+                        brEv.sensorHandle = autoBrHandle;
+                        brEv.sensorType = static_cast<SensorType>(kAutoBrightnessSensorType);
+                        brEv.u.scalar = outLux;
+                        autoBrEvents.push_back(brEv);
+
+                        if (::android::base::GetBoolProperty(kAlsDebugProp, false)) {
+                            LOG(INFO) << ::android::base::StringPrintf(
+                                    "ALS comp: raw=%.1f bl=%d nits=%.1f luma=%.3f coeff=%.4f "
+                                    "bleed=%.1f -> out=%.1f",
+                                    rawLux, blLevel, nits, luma, coeff, bleed, outLux);
+                        }
+                    }
+                }
+            }
+            if (externalPhysEnabled) {
+                forwarded.push_back(ev);
+            }
+            continue;
+        }
+
         forwarded.push_back(ev);
     }
 
     if (!aodEvents.empty()) {
         callback->postEvents(aodEvents, callback->createScopedWakelock(true));
+    }
+    if (!autoBrEvents.empty()) {
+        callback->postEvents(autoBrEvents, callback->createScopedWakelock(false));
     }
     if (!forwarded.empty()) {
         callback->postEvents(forwarded, std::move(wakelock));

@@ -1,0 +1,30 @@
+//
+// SPDX-FileCopyrightText: 2026 The LineageOS Project
+// SPDX-License-Identifier: Apache-2.0
+//
+
+cc_binary {
+    name: "als_luma_sampler",
+    system_ext_specific: true,
+    srcs: [
+        "als_luma_sampler.cpp",
+    ],
+    init_rc: [
+        "als_luma_sampler.rc",
+    ],
+    shared_libs: [
+        "libbase",
+        "libbinder",
+        "libcutils",
+        "libgui",
+        "liblog",
+        "libui",
+        "libutils",
+    ],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-DLOG_TAG=\"als_luma_sampler\"",
+    ],
+}

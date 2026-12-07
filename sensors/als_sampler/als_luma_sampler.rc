@@ -1,0 +1,9 @@
+service als_luma_sampler /system_ext/bin/als_luma_sampler
+    class late_start
+    user graphics
+    group graphics
+    task_profiles ServiceCapacityLow
+    disabled
+
+on property:sys.boot_completed=1 && property:ro.als.sampling_rect=*
+    start als_luma_sampler

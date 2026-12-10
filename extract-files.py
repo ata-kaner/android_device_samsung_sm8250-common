@@ -51,8 +51,6 @@ blob_fixups: blob_fixups_user_type = {
     'vendor/lib64/libsec-ril-impl.so': blob_fixup()
         .binary_regex_replace(b'ril.dds.call.ongoing', b'vendor.calls.slot_id')
         .replace_needed('libril_sem.so', 'libril-samsung.so'),
-    'vendor/etc/dolby/dax-default.xml': blob_fixup()
-        .regex_replace(r'<volume-leveler-enable\s+value="true"\s*/>', '<volume-leveler-enable value="false" />'),
 }  # fmt: skip
 
 module = ExtractUtilsModule(

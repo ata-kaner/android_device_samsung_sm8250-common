@@ -202,7 +202,7 @@ PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/configs/permissions/privapp-permissions-hotword.xml:$(TARGET_COPY_OUT_PRODUCT)/etc/permissions/privapp-permissions-hotword.xml
 
 # IMS
-ifneq ($(TARGET_IS_TABLET),true)
+ifneq ($(TARGET_IS_WIFI-ONLY),true)
 $(call inherit-product, hardware/lineage/generic-ims/ims.mk)
 
 PRODUCT_PACKAGES += \

@@ -566,8 +566,6 @@ vendor/lib64/libnlnetmgr.so|c53116f943cd4b557a27571695ef4db6442814c5
 vendor/lib64/libsec-ril.so:vendor/lib64/libsec-ril-impl.so;FIX_SONAME|d166ecfe6b862ae58c196afa6b7ddc6457ae89a8|76f2c5e49456c4d0e1fed3bea9d07df854176056
 vendor/lib64/libsemnativecarrierfeature.so|e7829686630cb468ea43acdeb40bc010b9195f11
 vendor/lib64/libshsc.so|dc602c76de5e853d84306bb00ee5ea3f603be19a
-vendor/lib64/vendor.samsung.hardware.radio-V1-ndk.so|47690b36bf2846efd407f65ebb1d13086509c6e1
-vendor/lib64/vendor.samsung.hardware.radio.channel-V1-ndk.so|adfd9e42d88a1d3daf9c1112b060cf4f5eb7ea1b
 
 # SCVE
 vendor/lib64/libscveCommon.so

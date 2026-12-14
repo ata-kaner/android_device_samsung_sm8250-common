@@ -94,14 +94,17 @@ PRODUCT_PACKAGES += \
     libdownmix \
     libdynproc \
     libeffectproxy \
+    libeffectproxy_sec \
     libldnhncr \
     libqcompostprocbundle \
     libqcomvisualizer \
     libqcomvoiceprocessing \
     libreverbwrapper \
+    libsoundbooster_wrapper \
     libvisualizer \
     libvolumelistener \
-    SamsungDAP
+    SamsungAdaptSound \
+    SamsungSoundAlive
 
 TARGET_EXCLUDES_AUDIOFX := true
 

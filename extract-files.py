@@ -58,10 +58,12 @@ blob_fixups: blob_fixups_user_type = {
         ),
     'vendor/etc/dolby/dax-default.xml': blob_fixup()
         .regex_replace(r'<volume-leveler-enable\s+value="true"\s*/>', '<volume-leveler-enable value="false" />'),
-    ('vendor/lib/soundfx/libswdap.so', 'vendor/lib/soundfx/libswspatializer.so'): blob_fixup()
+    ('vendor/lib/soundfx/libswdap.so', 'vendor/lib/soundfx/libswspatializer.so', 'vendor/lib/soundfx/libmysound.so'): blob_fixup()
         .remove_needed('libsecaudiocoreutils.so'),
     'vendor/lib/soundfx/libswspatializer.so': blob_fixup()
         .remove_needed('spatializer-aidl-V1-cpp.so'),
+    'vendor/lib/lib_SoundAlive_play_plus_ver400.so': blob_fixup()
+        .add_needed('liblog.so'),
 }  # fmt: skip
 
 module = ExtractUtilsModule(

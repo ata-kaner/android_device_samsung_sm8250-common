@@ -52,6 +52,8 @@ blob_fixups: blob_fixups_user_type = {
         .replace_needed('libril_sem.so', 'libril-samsung.so'),
     'vendor/etc/dolby/dax-default.xml': blob_fixup()
         .regex_replace(r'<volume-leveler-enable\s+value="true"\s*/>', '<volume-leveler-enable value="false" />'),
+    'vendor/lib/lib_SoundAlive_play_plus_ver400.so': blob_fixup()
+        .add_needed('liblog.so'),
 }  # fmt: skip
 
 module = ExtractUtilsModule(

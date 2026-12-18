@@ -5,10 +5,12 @@
 
 #define LOG_TAG "audio_hw_sm8250"
 
+#include <algorithm>
 #include <dlfcn.h>
+#include <mutex>
 #include <string.h>
-
 #include <string>
+#include <vector>
 
 #include <cutils/properties.h>
 #include <cutils/str_parms.h>
@@ -27,11 +29,14 @@ constexpr int kSlotPositions180[] = {1, 0, 1, 0};
 constexpr int kSlotPositions270[] = {0, 0, 1, 1};
 
 std::mutex gHookLock;
+std::mutex gStreamsLock;
 
 hw_module_t* gStockModule;
 int (*gStockSetParameters)(audio_hw_device*, const char*);
 int (*gStockOpenOutputStream)(audio_hw_device*, audio_io_handle_t, audio_devices_t,
                               audio_output_flags_t, audio_config*, audio_stream_out**, const char*);
+void (*gStockCloseOutputStream)(audio_hw_device*, audio_stream_out*);
+std::vector<audio_stream_out*> gOutputStreams;
 
 void setMixerValueByName(mixer* mixer, const char* name, int value) {
     const auto ctl = mixer_get_ctl_by_name(mixer, name);
@@ -70,34 +75,66 @@ int adevSetParameters(audio_hw_device* dev, const char* kvpairs) {
     }
 
     std::string params = kvpairs;
+    std::string sbRotationParam;
     char value[32];
 
     if (str_parms_get_str(parms, "rotation", value, sizeof(value)) >= 0) {
+        int displayRotation = -1;
         if (!strcmp(value, "0")) {
             setSlotPositions(kSlotPositions0);
+            displayRotation = 0;
         } else if (!strcmp(value, "90")) {
             setSlotPositions(kSlotPositions90);
+            displayRotation = 1;
         } else if (!strcmp(value, "180")) {
             setSlotPositions(kSlotPositions180);
+            displayRotation = 2;
         } else if (!strcmp(value, "270")) {
             setSlotPositions(kSlotPositions270);
+            displayRotation = 3;
         }
 
-        // Rotation is handled entirely here, don't forward it to the stock HAL.
+        // Replace AOSP's "rotation" with Samsung's "g_hw_display_rotation"
+        // so the stock HAL updates ADSP SoundBooster's "SB rotation" control.
         str_parms_del(parms, "rotation");
         const auto str = str_parms_to_str(parms);
         params = str;
         free(str);
+
+        if (displayRotation >= 0) {
+            sbRotationParam = "g_hw_display_rotation=" + std::to_string(displayRotation);
+            if (!params.empty()) {
+                params += ';';
+            }
+            params += sbRotationParam;
+        }
     }
 
     if (str_parms_get_str(parms, "bt_wbs", value, sizeof(value)) >= 0) {
-        params += ";g_sco_samplerate=";
+        if (!params.empty()) {
+            params += ';';
+        }
+        params += "g_sco_samplerate=";
         params += !strcmp(value, "on") ? "16000" : "8000";
     }
 
     str_parms_destroy(parms);
 
-    return gStockSetParameters(dev, params.c_str());
+    const int ret = gStockSetParameters(dev, params.c_str());
+
+    // sec_set_parameters only caches the rotation for future streams; forward
+    // it to active output streams so sec_out_set_parameters updates ADSP
+    // "SB rotation" immediately during ongoing playback (including offload).
+    if (!sbRotationParam.empty()) {
+        std::lock_guard<std::mutex> lock(gStreamsLock);
+        for (audio_stream_out* out : gOutputStreams) {
+            if (out != nullptr && out->common.set_parameters != nullptr) {
+                out->common.set_parameters(&out->common, sbRotationParam.c_str());
+            }
+        }
+    }
+
+    return ret;
 }
 
 int adevOpenOutputStream(audio_hw_device* dev, audio_io_handle_t handle, audio_devices_t devices,
@@ -111,7 +148,21 @@ int adevOpenOutputStream(audio_hw_device* dev, audio_io_handle_t handle, audio_d
         flags = static_cast<audio_output_flags_t>(flags & ~AUDIO_OUTPUT_FLAG_FAST);
     }
 
-    return gStockOpenOutputStream(dev, handle, devices, flags, config, stream_out, address);
+    const int ret = gStockOpenOutputStream(dev, handle, devices, flags, config, stream_out, address);
+    if (ret == 0 && stream_out != nullptr && *stream_out != nullptr) {
+        std::lock_guard<std::mutex> lock(gStreamsLock);
+        gOutputStreams.push_back(*stream_out);
+    }
+    return ret;
+}
+
+void adevCloseOutputStream(audio_hw_device* dev, audio_stream_out* stream) {
+    {
+        std::lock_guard<std::mutex> lock(gStreamsLock);
+        gOutputStreams.erase(std::remove(gOutputStreams.begin(), gOutputStreams.end(), stream),
+                             gOutputStreams.end());
+    }
+    gStockCloseOutputStream(dev, stream);
 }
 
 int adevOpen(const hw_module_t* /* module */, const char* name, hw_device_t** device) {
@@ -149,8 +200,10 @@ int adevOpen(const hw_module_t* /* module */, const char* name, hw_device_t** de
         if (adev->set_parameters != adevSetParameters) {
             gStockSetParameters = adev->set_parameters;
             gStockOpenOutputStream = adev->open_output_stream;
+            gStockCloseOutputStream = adev->close_output_stream;
             adev->set_parameters = adevSetParameters;
             adev->open_output_stream = adevOpenOutputStream;
+            adev->close_output_stream = adevCloseOutputStream;
         }
     }
 

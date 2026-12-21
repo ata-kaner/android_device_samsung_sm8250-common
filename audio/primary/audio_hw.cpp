@@ -36,7 +36,9 @@ std::mutex gStreamsLock;
 hw_module_t* gStockModule;
 bool gHasQuadSpeakerSlots;
 std::atomic<bool> gBtWbsEnabled{false};
+std::atomic<audio_mode_t> gAudioMode{AUDIO_MODE_NORMAL};
 int (*gStockClose)(hw_device_t*);
+int (*gStockSetMode)(audio_hw_device*, audio_mode_t);
 int (*gStockSetParameters)(audio_hw_device*, const char*);
 char* (*gStockGetParameters)(const audio_hw_device*, const char*);
 int (*gStockOpenOutputStream)(audio_hw_device*, audio_io_handle_t, audio_devices_t,
@@ -243,11 +245,35 @@ void adevCloseOutputStream(audio_hw_device* dev, audio_stream_out* stream) {
     gStockCloseOutputStream(dev, stream);
 }
 
+int adevSetMode(audio_hw_device* dev, audio_mode_t mode) {
+    const audio_mode_t prevMode = gAudioMode.exchange(mode, std::memory_order_acq_rel);
+
+    if (mode == AUDIO_MODE_CALL_SCREEN && prevMode != AUDIO_MODE_CALL_SCREEN) {
+        gStockSetParameters(dev, "l_screen_call=on");
+    }
+
+    const int ret = gStockSetMode(dev, mode);
+    if (ret != 0) {
+        gAudioMode.store(prevMode, std::memory_order_release);
+        if (mode == AUDIO_MODE_CALL_SCREEN && prevMode != AUDIO_MODE_CALL_SCREEN) {
+            gStockSetParameters(dev, "l_screen_call=off");
+        }
+        return ret;
+    }
+
+    if (prevMode == AUDIO_MODE_CALL_SCREEN && mode != AUDIO_MODE_CALL_SCREEN) {
+        gStockSetParameters(dev, "l_screen_call=off");
+    }
+
+    return 0;
+}
+
 int adevClose(hw_device_t* device) {
     {
         std::lock_guard<std::mutex> lock(gStreamsLock);
         gOutputStreams.clear();
     }
+    gAudioMode.store(AUDIO_MODE_NORMAL, std::memory_order_release);
     return gStockClose(device);
 }
 
@@ -291,11 +317,13 @@ int adevOpen(const hw_module_t* /* module */, const char* name, hw_device_t** de
         if (adev->set_parameters != adevSetParameters) {
             gHasQuadSpeakerSlots = probeQuadSpeakerSlots();
             gStockClose = adev->common.close;
+            gStockSetMode = adev->set_mode;
             gStockSetParameters = adev->set_parameters;
             gStockGetParameters = adev->get_parameters;
             gStockOpenOutputStream = adev->open_output_stream;
             gStockCloseOutputStream = adev->close_output_stream;
             adev->common.close = adevClose;
+            adev->set_mode = adevSetMode;
             adev->set_parameters = adevSetParameters;
             adev->get_parameters = adevGetParameters;
             adev->open_output_stream = adevOpenOutputStream;

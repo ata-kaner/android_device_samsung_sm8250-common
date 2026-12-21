@@ -124,6 +124,8 @@ int adevSetParameters(audio_hw_device* dev, const char* kvpairs) {
                 params += ';';
             }
             params += sbRotationParam;
+            params += ";g_record_tx_inversion=";
+            params += (displayRotation == 3) ? "true" : "false";
         }
     }
 

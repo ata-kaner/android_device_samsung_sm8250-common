@@ -32,6 +32,7 @@ std::mutex gHookLock;
 std::mutex gStreamsLock;
 
 hw_module_t* gStockModule;
+bool gHasQuadSpeakerSlots;
 int (*gStockSetParameters)(audio_hw_device*, const char*);
 int (*gStockOpenOutputStream)(audio_hw_device*, audio_io_handle_t, audio_devices_t,
                               audio_output_flags_t, audio_config*, audio_stream_out**, const char*);
@@ -51,7 +52,22 @@ void setMixerValueByName(mixer* mixer, const char* name, int value) {
     }
 }
 
+bool probeQuadSpeakerSlots() {
+    const auto mixer = mixer_open(0);
+    if (mixer == nullptr) {
+        return false;
+    }
+
+    const bool hasQuadSlots = mixer_get_ctl_by_name(mixer, "FL ASPRX1 Slot Position") != nullptr;
+    mixer_close(mixer);
+    return hasQuadSlots;
+}
+
 void setSlotPositions(const int* values) {
+    if (!gHasQuadSpeakerSlots) {
+        return;
+    }
+
     const auto mixer = mixer_open(0);
 
     if (mixer == nullptr) {
@@ -198,6 +214,7 @@ int adevOpen(const hw_module_t* /* module */, const char* name, hw_device_t** de
     {
         std::lock_guard<std::mutex> lock(gHookLock);
         if (adev->set_parameters != adevSetParameters) {
+            gHasQuadSpeakerSlots = probeQuadSpeakerSlots();
             gStockSetParameters = adev->set_parameters;
             gStockOpenOutputStream = adev->open_output_stream;
             gStockCloseOutputStream = adev->close_output_stream;

@@ -45,6 +45,7 @@ int (*gStockOpenOutputStream)(audio_hw_device*, audio_io_handle_t, audio_devices
                               audio_output_flags_t, audio_config*, audio_stream_out**, const char*);
 void (*gStockCloseOutputStream)(audio_hw_device*, audio_stream_out*);
 std::vector<audio_stream_out*> gOutputStreams;
+std::vector<audio_stream_out*> gOffloadStreams;
 
 void setMixerValueByName(mixer* mixer, const char* name, int value) {
     const auto ctl = mixer_get_ctl_by_name(mixer, name);
@@ -228,19 +229,38 @@ int adevOpenOutputStream(audio_hw_device* dev, audio_io_handle_t handle, audio_d
     }
 
     const int ret = gStockOpenOutputStream(dev, handle, devices, flags, config, stream_out, address);
-    if (ret == 0 && stream_out != nullptr && *stream_out != nullptr &&
-        isSoundBoosterRotationStream(flags)) {
-        std::lock_guard<std::mutex> lock(gStreamsLock);
-        gOutputStreams.push_back(*stream_out);
+    if (ret == 0 && stream_out != nullptr && *stream_out != nullptr) {
+        bool notifyMusicActive = false;
+        {
+            std::lock_guard<std::mutex> lock(gStreamsLock);
+            if (isSoundBoosterRotationStream(flags)) {
+                gOutputStreams.push_back(*stream_out);
+            }
+            if (flags & AUDIO_OUTPUT_FLAG_COMPRESS_OFFLOAD) {
+                notifyMusicActive = gOffloadStreams.empty();
+                gOffloadStreams.push_back(*stream_out);
+            }
+        }
+        if (notifyMusicActive) {
+            gStockSetParameters(dev, "l_stream_music_active=true");
+        }
     }
     return ret;
 }
 
 void adevCloseOutputStream(audio_hw_device* dev, audio_stream_out* stream) {
+    bool notifyMusicInactive = false;
     {
         std::lock_guard<std::mutex> lock(gStreamsLock);
         gOutputStreams.erase(std::remove(gOutputStreams.begin(), gOutputStreams.end(), stream),
                              gOutputStreams.end());
+        const auto prevSize = gOffloadStreams.size();
+        gOffloadStreams.erase(std::remove(gOffloadStreams.begin(), gOffloadStreams.end(), stream),
+                              gOffloadStreams.end());
+        notifyMusicInactive = (prevSize > 0 && gOffloadStreams.empty());
+    }
+    if (notifyMusicInactive) {
+        gStockSetParameters(dev, "l_stream_music_active=false");
     }
     gStockCloseOutputStream(dev, stream);
 }
@@ -269,9 +289,16 @@ int adevSetMode(audio_hw_device* dev, audio_mode_t mode) {
 }
 
 int adevClose(hw_device_t* device) {
+    bool notifyMusicInactive = false;
     {
         std::lock_guard<std::mutex> lock(gStreamsLock);
         gOutputStreams.clear();
+        notifyMusicInactive = !gOffloadStreams.empty();
+        gOffloadStreams.clear();
+    }
+    if (notifyMusicInactive) {
+        gStockSetParameters(reinterpret_cast<audio_hw_device*>(device),
+                            "l_stream_music_active=false");
     }
     gAudioMode.store(AUDIO_MODE_NORMAL, std::memory_order_release);
     return gStockClose(device);

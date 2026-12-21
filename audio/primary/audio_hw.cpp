@@ -33,6 +33,7 @@ std::mutex gStreamsLock;
 
 hw_module_t* gStockModule;
 bool gHasQuadSpeakerSlots;
+int (*gStockClose)(hw_device_t*);
 int (*gStockSetParameters)(audio_hw_device*, const char*);
 int (*gStockOpenOutputStream)(audio_hw_device*, audio_io_handle_t, audio_devices_t,
                               audio_output_flags_t, audio_config*, audio_stream_out**, const char*);
@@ -153,6 +154,18 @@ int adevSetParameters(audio_hw_device* dev, const char* kvpairs) {
     return ret;
 }
 
+bool isSoundBoosterRotationStream(audio_output_flags_t flags) {
+    if (flags & AUDIO_OUTPUT_FLAG_COMPRESS_OFFLOAD) {
+        return true;
+    }
+    if (flags & (AUDIO_OUTPUT_FLAG_DIRECT | AUDIO_OUTPUT_FLAG_INCALL_MUSIC |
+                 AUDIO_OUTPUT_FLAG_MMAP_NOIRQ | AUDIO_OUTPUT_FLAG_RAW |
+                 AUDIO_OUTPUT_FLAG_VOIP_RX)) {
+        return false;
+    }
+    return true;
+}
+
 int adevOpenOutputStream(audio_hw_device* dev, audio_io_handle_t handle, audio_devices_t devices,
                          audio_output_flags_t flags, audio_config* config,
                          audio_stream_out** stream_out, const char* address) {
@@ -165,7 +178,8 @@ int adevOpenOutputStream(audio_hw_device* dev, audio_io_handle_t handle, audio_d
     }
 
     const int ret = gStockOpenOutputStream(dev, handle, devices, flags, config, stream_out, address);
-    if (ret == 0 && stream_out != nullptr && *stream_out != nullptr) {
+    if (ret == 0 && stream_out != nullptr && *stream_out != nullptr &&
+        isSoundBoosterRotationStream(flags)) {
         std::lock_guard<std::mutex> lock(gStreamsLock);
         gOutputStreams.push_back(*stream_out);
     }
@@ -181,27 +195,40 @@ void adevCloseOutputStream(audio_hw_device* dev, audio_stream_out* stream) {
     gStockCloseOutputStream(dev, stream);
 }
 
+int adevClose(hw_device_t* device) {
+    {
+        std::lock_guard<std::mutex> lock(gStreamsLock);
+        gOutputStreams.clear();
+    }
+    return gStockClose(device);
+}
+
 int adevOpen(const hw_module_t* /* module */, const char* name, hw_device_t** device) {
-    if (gStockModule == nullptr) {
-        const auto handle = dlopen(kStockLibPath, RTLD_NOW);
-
-        if (handle == nullptr) {
-            ALOGE("Failed to dlopen %s: %s", kStockLibPath, dlerror());
-            return -EINVAL;
-        }
-
-        gStockModule = static_cast<hw_module_t*>(dlsym(handle, HAL_MODULE_INFO_SYM_AS_STR));
-
+    hw_module_t* stockModule = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(gHookLock);
         if (gStockModule == nullptr) {
-            ALOGE("Failed to find %s in %s", HAL_MODULE_INFO_SYM_AS_STR, kStockLibPath);
-            dlclose(handle);
-            return -EINVAL;
-        }
+            const auto handle = dlopen(kStockLibPath, RTLD_NOW);
 
-        gStockModule->dso = handle;
+            if (handle == nullptr) {
+                ALOGE("Failed to dlopen %s: %s", kStockLibPath, dlerror());
+                return -EINVAL;
+            }
+
+            gStockModule = static_cast<hw_module_t*>(dlsym(handle, HAL_MODULE_INFO_SYM_AS_STR));
+
+            if (gStockModule == nullptr) {
+                ALOGE("Failed to find %s in %s", HAL_MODULE_INFO_SYM_AS_STR, kStockLibPath);
+                dlclose(handle);
+                return -EINVAL;
+            }
+
+            gStockModule->dso = handle;
+        }
+        stockModule = gStockModule;
     }
 
-    const auto ret = gStockModule->methods->open(gStockModule, name, device);
+    const auto ret = stockModule->methods->open(stockModule, name, device);
 
     if (ret != 0) {
         return ret;
@@ -215,9 +242,11 @@ int adevOpen(const hw_module_t* /* module */, const char* name, hw_device_t** de
         std::lock_guard<std::mutex> lock(gHookLock);
         if (adev->set_parameters != adevSetParameters) {
             gHasQuadSpeakerSlots = probeQuadSpeakerSlots();
+            gStockClose = adev->common.close;
             gStockSetParameters = adev->set_parameters;
             gStockOpenOutputStream = adev->open_output_stream;
             gStockCloseOutputStream = adev->close_output_stream;
+            adev->common.close = adevClose;
             adev->set_parameters = adevSetParameters;
             adev->open_output_stream = adevOpenOutputStream;
             adev->close_output_stream = adevCloseOutputStream;

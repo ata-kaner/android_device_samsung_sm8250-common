@@ -190,6 +190,20 @@ int adevSetParameters(audio_hw_device* dev, const char* kvpairs) {
         modified = true;
     }
 
+    if (str_parms_get_str(parms, "l_fmradio_external_key", value, sizeof(value)) >= 0) {
+        appendParam(streamParams, "l_fmradio_external_key", value);
+        str_parms_del(parms, "l_fmradio_external_key");
+        if (str_parms_get_str(parms, "device", value, sizeof(value)) >= 0) {
+            appendParam(streamParams, "device", value);
+            str_parms_del(parms, "device");
+        }
+        if (str_parms_get_str(parms, "enable", value, sizeof(value)) >= 0) {
+            appendParam(streamParams, "enable", value);
+            str_parms_del(parms, "enable");
+        }
+        modified = true;
+    }
+
     if (modified) {
         const auto str = str_parms_to_str(parms);
         if (str != nullptr) {

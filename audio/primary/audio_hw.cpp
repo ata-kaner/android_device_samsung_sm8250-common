@@ -6,8 +6,10 @@
 #define LOG_TAG "audio_hw_sm8250"
 
 #include <algorithm>
+#include <atomic>
 #include <dlfcn.h>
 #include <mutex>
+#include <stdlib.h>
 #include <string.h>
 #include <string>
 #include <vector>
@@ -33,8 +35,10 @@ std::mutex gStreamsLock;
 
 hw_module_t* gStockModule;
 bool gHasQuadSpeakerSlots;
+std::atomic<bool> gBtWbsEnabled{false};
 int (*gStockClose)(hw_device_t*);
 int (*gStockSetParameters)(audio_hw_device*, const char*);
+char* (*gStockGetParameters)(const audio_hw_device*, const char*);
 int (*gStockOpenOutputStream)(audio_hw_device*, audio_io_handle_t, audio_devices_t,
                               audio_output_flags_t, audio_config*, audio_stream_out**, const char*);
 void (*gStockCloseOutputStream)(audio_hw_device*, audio_stream_out*);
@@ -93,6 +97,7 @@ int adevSetParameters(audio_hw_device* dev, const char* kvpairs) {
 
     std::string params = kvpairs;
     std::string sbRotationParam;
+    bool modified = false;
     char value[32];
 
     if (str_parms_get_str(parms, "rotation", value, sizeof(value)) >= 0) {
@@ -112,29 +117,34 @@ int adevSetParameters(audio_hw_device* dev, const char* kvpairs) {
         }
 
         // Replace AOSP's "rotation" with Samsung's "g_hw_display_rotation"
-        // so the stock HAL updates ADSP SoundBooster's "SB rotation" control.
+        // so the stock HAL updates ADSP SoundBooster's "SB rotation" control,
+        // and mirror inverted-landscape orientation to "g_record_tx_inversion".
         str_parms_del(parms, "rotation");
-        const auto str = str_parms_to_str(parms);
-        params = str;
-        free(str);
-
         if (displayRotation >= 0) {
             sbRotationParam = "g_hw_display_rotation=" + std::to_string(displayRotation);
-            if (!params.empty()) {
-                params += ';';
-            }
-            params += sbRotationParam;
-            params += ";g_record_tx_inversion=";
-            params += (displayRotation == 3) ? "true" : "false";
+            str_parms_add_int(parms, "g_hw_display_rotation", displayRotation);
+            str_parms_add_str(parms, "g_record_tx_inversion",
+                              (displayRotation == 3) ? "true" : "false");
         }
+        modified = true;
     }
 
     if (str_parms_get_str(parms, "bt_wbs", value, sizeof(value)) >= 0) {
-        if (!params.empty()) {
-            params += ';';
+        const bool wbsOn = !strcmp(value, "on");
+        gBtWbsEnabled.store(wbsOn, std::memory_order_release);
+        str_parms_del(parms, "bt_wbs");
+        str_parms_add_str(parms, "g_sco_samplerate", wbsOn ? "16000" : "8000");
+        modified = true;
+    }
+
+    if (modified) {
+        const auto str = str_parms_to_str(parms);
+        if (str != nullptr) {
+            params = str;
+            free(str);
+        } else {
+            params.clear();
         }
-        params += "g_sco_samplerate=";
-        params += !strcmp(value, "on") ? "16000" : "8000";
     }
 
     str_parms_destroy(parms);
@@ -153,6 +163,42 @@ int adevSetParameters(audio_hw_device* dev, const char* kvpairs) {
         }
     }
 
+    return ret;
+}
+
+char* adevGetParameters(const audio_hw_device* dev, const char* keys) {
+    const auto query = str_parms_create_str(keys);
+    if (query == nullptr) {
+        return gStockGetParameters(dev, keys);
+    }
+
+    char value[32];
+    if (str_parms_get_str(query, "bt_wbs", value, sizeof(value)) < 0) {
+        str_parms_destroy(query);
+        return gStockGetParameters(dev, keys);
+    }
+
+    str_parms_del(query, "bt_wbs");
+    char* remainingKeys = str_parms_to_str(query);
+    str_parms_destroy(query);
+
+    str_parms* reply = nullptr;
+    if (remainingKeys != nullptr && remainingKeys[0] != '\0') {
+        char* stockReply = gStockGetParameters(dev, remainingKeys);
+        if (stockReply != nullptr) {
+            reply = str_parms_create_str(stockReply);
+            free(stockReply);
+        }
+    }
+    free(remainingKeys);
+
+    if (reply == nullptr) {
+        reply = str_parms_create();
+    }
+    str_parms_add_str(reply, "bt_wbs",
+                      gBtWbsEnabled.load(std::memory_order_acquire) ? "on" : "off");
+    char* ret = str_parms_to_str(reply);
+    str_parms_destroy(reply);
     return ret;
 }
 
@@ -246,10 +292,12 @@ int adevOpen(const hw_module_t* /* module */, const char* name, hw_device_t** de
             gHasQuadSpeakerSlots = probeQuadSpeakerSlots();
             gStockClose = adev->common.close;
             gStockSetParameters = adev->set_parameters;
+            gStockGetParameters = adev->get_parameters;
             gStockOpenOutputStream = adev->open_output_stream;
             gStockCloseOutputStream = adev->close_output_stream;
             adev->common.close = adevClose;
             adev->set_parameters = adevSetParameters;
+            adev->get_parameters = adevGetParameters;
             adev->open_output_stream = adevOpenOutputStream;
             adev->close_output_stream = adevCloseOutputStream;
         }

@@ -37,6 +37,7 @@ hw_module_t* gStockModule;
 bool gHasQuadSpeakerSlots;
 std::atomic<bool> gBtWbsEnabled{false};
 std::atomic<audio_mode_t> gAudioMode{AUDIO_MODE_NORMAL};
+std::atomic<int> gUpscalerMode{-1};
 int (*gStockClose)(hw_device_t*);
 int (*gStockSetMode)(audio_hw_device*, audio_mode_t);
 int (*gStockSetParameters)(audio_hw_device*, const char*);
@@ -91,6 +92,27 @@ void setSlotPositions(const int* values) {
     mixer_close(mixer);
 }
 
+void appendParam(std::string& dst, const char* key, const char* value) {
+    if (!dst.empty()) {
+        dst += ';';
+    }
+    dst += key;
+    dst += '=';
+    dst += value;
+}
+
+void forwardToOutputStreams(const std::string& kvpairs) {
+    if (kvpairs.empty()) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(gStreamsLock);
+    for (audio_stream_out* out : gOutputStreams) {
+        if (out != nullptr && out->common.set_parameters != nullptr) {
+            out->common.set_parameters(&out->common, kvpairs.c_str());
+        }
+    }
+}
+
 int adevSetParameters(audio_hw_device* dev, const char* kvpairs) {
     const auto parms = str_parms_create_str(kvpairs);
 
@@ -99,7 +121,7 @@ int adevSetParameters(audio_hw_device* dev, const char* kvpairs) {
     }
 
     std::string params = kvpairs;
-    std::string sbRotationParam;
+    std::string streamParams;
     bool modified = false;
     char value[32];
 
@@ -124,7 +146,8 @@ int adevSetParameters(audio_hw_device* dev, const char* kvpairs) {
         // and mirror inverted-landscape orientation to "g_record_tx_inversion".
         str_parms_del(parms, "rotation");
         if (displayRotation >= 0) {
-            sbRotationParam = "g_hw_display_rotation=" + std::to_string(displayRotation);
+            const std::string rotStr = std::to_string(displayRotation);
+            appendParam(streamParams, "g_hw_display_rotation", rotStr.c_str());
             str_parms_add_int(parms, "g_hw_display_rotation", displayRotation);
             str_parms_add_str(parms, "g_record_tx_inversion",
                               (displayRotation == 3) ? "true" : "false");
@@ -140,6 +163,33 @@ int adevSetParameters(audio_hw_device* dev, const char* kvpairs) {
         modified = true;
     }
 
+    // Stock HAL parses UHQ and upscaler keys only in sec_out_set_parameters.
+    if (str_parms_get_str(parms, "l_effect_upscaler_mode", value, sizeof(value)) >= 0) {
+        const int mode = atoi(value);
+        if (mode >= 0 && mode <= 2) {
+            gUpscalerMode.store(mode, std::memory_order_release);
+            appendParam(streamParams, "l_effect_upscaler_mode", value);
+        }
+        str_parms_del(parms, "l_effect_upscaler_mode");
+        modified = true;
+    }
+
+    if (str_parms_get_str(parms, "l_uhq_external_support_samplerate", value, sizeof(value)) >= 0) {
+        appendParam(streamParams, "l_uhq_external_support_samplerate", value);
+        str_parms_del(parms, "l_uhq_external_support_samplerate");
+        modified = true;
+    }
+
+    if (str_parms_get_str(parms, "l_uhq_update_format", value, sizeof(value)) >= 0) {
+        appendParam(streamParams, "l_uhq_update_format", value);
+        str_parms_del(parms, "l_uhq_update_format");
+        if (str_parms_get_str(parms, "l_uhq_wide_resolution_enable", value, sizeof(value)) >= 0) {
+            appendParam(streamParams, "l_uhq_wide_resolution_enable", value);
+            str_parms_del(parms, "l_uhq_wide_resolution_enable");
+        }
+        modified = true;
+    }
+
     if (modified) {
         const auto str = str_parms_to_str(parms);
         if (str != nullptr) {
@@ -152,19 +202,11 @@ int adevSetParameters(audio_hw_device* dev, const char* kvpairs) {
 
     str_parms_destroy(parms);
 
-    const int ret = gStockSetParameters(dev, params.c_str());
+    const int ret = (!modified || !params.empty()) ? gStockSetParameters(dev, params.c_str()) : 0;
 
-    // sec_set_parameters only caches the rotation for future streams; forward
-    // it to active output streams so sec_out_set_parameters updates ADSP
-    // "SB rotation" immediately during ongoing playback (including offload).
-    if (!sbRotationParam.empty()) {
-        std::lock_guard<std::mutex> lock(gStreamsLock);
-        for (audio_stream_out* out : gOutputStreams) {
-            if (out != nullptr && out->common.set_parameters != nullptr) {
-                out->common.set_parameters(&out->common, sbRotationParam.c_str());
-            }
-        }
-    }
+    // Forward stream-scoped Samsung parameters (rotation, UHQ, upscaler) to
+    // active output streams so sec_out_set_parameters applies them immediately.
+    forwardToOutputStreams(streamParams);
 
     return ret;
 }
@@ -244,6 +286,12 @@ int adevOpenOutputStream(audio_hw_device* dev, audio_io_handle_t handle, audio_d
         if (notifyMusicActive) {
             gStockSetParameters(dev, "l_stream_music_active=true");
         }
+        const int upscalerMode = gUpscalerMode.load(std::memory_order_acquire);
+        if (upscalerMode >= 0 && (flags & AUDIO_OUTPUT_FLAG_COMPRESS_OFFLOAD) &&
+            (*stream_out)->common.set_parameters != nullptr) {
+            const std::string param = "l_effect_upscaler_mode=" + std::to_string(upscalerMode);
+            (*stream_out)->common.set_parameters(&(*stream_out)->common, param.c_str());
+        }
     }
     return ret;
 }
@@ -301,6 +349,7 @@ int adevClose(hw_device_t* device) {
                             "l_stream_music_active=false");
     }
     gAudioMode.store(AUDIO_MODE_NORMAL, std::memory_order_release);
+    gUpscalerMode.store(-1, std::memory_order_release);
     return gStockClose(device);
 }
 

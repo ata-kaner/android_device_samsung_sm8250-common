@@ -37,7 +37,6 @@ hw_module_t* gStockModule;
 bool gHasQuadSpeakerSlots;
 std::atomic<bool> gBtWbsEnabled{false};
 std::atomic<audio_mode_t> gAudioMode{AUDIO_MODE_NORMAL};
-std::atomic<int> gUpscalerMode{-1};
 int (*gStockClose)(hw_device_t*);
 int (*gStockSetMode)(audio_hw_device*, audio_mode_t);
 int (*gStockSetParameters)(audio_hw_device*, const char*);
@@ -163,17 +162,7 @@ int adevSetParameters(audio_hw_device* dev, const char* kvpairs) {
         modified = true;
     }
 
-    // Stock HAL parses UHQ and upscaler keys only in sec_out_set_parameters.
-    if (str_parms_get_str(parms, "l_effect_upscaler_mode", value, sizeof(value)) >= 0) {
-        const int mode = atoi(value);
-        if (mode >= 0 && mode <= 2) {
-            gUpscalerMode.store(mode, std::memory_order_release);
-            appendParam(streamParams, "l_effect_upscaler_mode", value);
-        }
-        str_parms_del(parms, "l_effect_upscaler_mode");
-        modified = true;
-    }
-
+    // Stock HAL parses UHQ keys only in sec_out_set_parameters.
     if (str_parms_get_str(parms, "l_uhq_external_support_samplerate", value, sizeof(value)) >= 0) {
         appendParam(streamParams, "l_uhq_external_support_samplerate", value);
         str_parms_del(parms, "l_uhq_external_support_samplerate");
@@ -218,7 +207,7 @@ int adevSetParameters(audio_hw_device* dev, const char* kvpairs) {
 
     const int ret = (!modified || !params.empty()) ? gStockSetParameters(dev, params.c_str()) : 0;
 
-    // Forward stream-scoped Samsung parameters (rotation, UHQ, upscaler) to
+    // Forward stream-scoped Samsung parameters (rotation, UHQ, external FM) to
     // active output streams so sec_out_set_parameters applies them immediately.
     forwardToOutputStreams(streamParams);
 
@@ -300,12 +289,6 @@ int adevOpenOutputStream(audio_hw_device* dev, audio_io_handle_t handle, audio_d
         if (notifyMusicActive) {
             gStockSetParameters(dev, "l_stream_music_active=true");
         }
-        const int upscalerMode = gUpscalerMode.load(std::memory_order_acquire);
-        if (upscalerMode >= 0 && (flags & AUDIO_OUTPUT_FLAG_COMPRESS_OFFLOAD) &&
-            (*stream_out)->common.set_parameters != nullptr) {
-            const std::string param = "l_effect_upscaler_mode=" + std::to_string(upscalerMode);
-            (*stream_out)->common.set_parameters(&(*stream_out)->common, param.c_str());
-        }
     }
     return ret;
 }
@@ -363,7 +346,6 @@ int adevClose(hw_device_t* device) {
                             "l_stream_music_active=false");
     }
     gAudioMode.store(AUDIO_MODE_NORMAL, std::memory_order_release);
-    gUpscalerMode.store(-1, std::memory_order_release);
     return gStockClose(device);
 }
 

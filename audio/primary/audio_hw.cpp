@@ -162,23 +162,6 @@ int adevSetParameters(audio_hw_device* dev, const char* kvpairs) {
         modified = true;
     }
 
-    // Stock HAL parses UHQ keys only in sec_out_set_parameters.
-    if (str_parms_get_str(parms, "l_uhq_external_support_samplerate", value, sizeof(value)) >= 0) {
-        appendParam(streamParams, "l_uhq_external_support_samplerate", value);
-        str_parms_del(parms, "l_uhq_external_support_samplerate");
-        modified = true;
-    }
-
-    if (str_parms_get_str(parms, "l_uhq_update_format", value, sizeof(value)) >= 0) {
-        appendParam(streamParams, "l_uhq_update_format", value);
-        str_parms_del(parms, "l_uhq_update_format");
-        if (str_parms_get_str(parms, "l_uhq_wide_resolution_enable", value, sizeof(value)) >= 0) {
-            appendParam(streamParams, "l_uhq_wide_resolution_enable", value);
-            str_parms_del(parms, "l_uhq_wide_resolution_enable");
-        }
-        modified = true;
-    }
-
     if (str_parms_get_str(parms, "l_fmradio_external_key", value, sizeof(value)) >= 0) {
         appendParam(streamParams, "l_fmradio_external_key", value);
         str_parms_del(parms, "l_fmradio_external_key");
@@ -207,7 +190,7 @@ int adevSetParameters(audio_hw_device* dev, const char* kvpairs) {
 
     const int ret = (!modified || !params.empty()) ? gStockSetParameters(dev, params.c_str()) : 0;
 
-    // Forward stream-scoped Samsung parameters (rotation, UHQ, external FM) to
+    // Forward stream-scoped Samsung parameters (rotation, external FM) to
     // active output streams so sec_out_set_parameters applies them immediately.
     forwardToOutputStreams(streamParams);
 

@@ -126,6 +126,9 @@ PRODUCT_PACKAGES += \
 
 # Camera
 $(call soong_config_set_bool,samsungCameraVars,needs_sec_reserved_field,true)
+$(call soong_config_set_bool,samsungCameraVars,needs_sec_qcom_reserved_field,true)
+$(call soong_config_set_bool,samsungCameraVars,needs_sec_qcom_stream_layout,true)
+$(call soong_config_set_bool,samsungCameraVars,needs_qcom_hal_stream,true)
 
 ifneq ($(TARGET_IS_TABLET),true)
 PRODUCT_COPY_FILES += \

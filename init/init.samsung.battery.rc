@@ -401,6 +401,10 @@ on charger
     chmod 0640 /efs/FactoryApp/batt_discharge_level
     chown system system /efs/FactoryApp/rtc_status
     chmod 0660 /efs/FactoryApp/rtc_status
+    chown radio system /efs/usb_hw_param
+    chmod 0771 /efs/usb_hw_param
+    chown system system /efs/usb_hw_param/usb_hw_param.log
+    chmod 0660 /efs/usb_hw_param/usb_hw_param.log
     chown system radio /sys/class/power_supply/battery/batt_capacity_max
     chmod 0660 /sys/class/power_supply/battery/batt_capacity_max
     chown system radio /sys/class/power_supply/battery/batt_repcap_1st

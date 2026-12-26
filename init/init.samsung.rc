@@ -255,6 +255,15 @@ service factory_ssc /vendor/bin/factory.ssc
     user system
     group system radio inet diag net_admin net_raw sdcard_rw sdcard_r media_rw
 
+on charger
+    write /sys/class/sec/tsp/input/enabled 0
+    write /sys/class/sec/tsp1/input/enabled 0
+    write /sys/class/sec/tsp2/input/enabled 0
+    write /sys/class/sec/sec_epen/input/enabled 0
+    write /sys/class/sec/tsp/enabled "20,0"
+    write /sys/class/sec/tsp1/enabled "20,0"
+    write /sys/class/sec/tsp2/enabled "20,0"
+
 on property:sys.boot_completed=1
     setprop ro.factory.sensor.delay.init 1
 

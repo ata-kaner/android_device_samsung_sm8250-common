@@ -1,6 +1,9 @@
 # BPF
 ro.bpf.kver_override=5.10.239
 
+# Charger
+ro.product.charger.unplugged_shutdown_time=3000
+
 # LMKD
 ro.lmk.kill_heaviest_task=true
 ro.lmk.use_minfree_levels=true

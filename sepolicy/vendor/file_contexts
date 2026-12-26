@@ -33,6 +33,7 @@
 /data/vendor/secradio(/.*)?                  u:object_r:vendor_radio_vendor_data_file:s0
 
 # Devices
+/dev/batt_misc                 u:object_r:batt_misc_device:s0
 /dev/drb                       u:object_r:drb_device:s0
 /dev/dun                       u:object_r:dun_device:s0
 /dev/esfp[0-9]+                u:object_r:fp_sensor_device:s0

@@ -13,6 +13,9 @@ type spu_block_device, dev_type;
 type steady_block_device, dev_type;
 type vbmeta_block_device, dev_type;
 
+# Battery misc device
+type batt_misc_device, dev_type;
+
 # Fingerprint device
 type fp_sensor_device, dev_type;
 type goodix_device, dev_type;

@@ -145,7 +145,9 @@ PRODUCT_PACKAGES += \
 
 # Charger
 PRODUCT_PACKAGES += \
-    charger_res_images_vendor
+    charger_battery_overheat_vendor \
+    system_core_charger_res_images_battery_fail.png_default_vendor \
+    system_core_charger_res_images_battery_scale.png_default_vendor
 
 $(call soong_config_set_bool,recovery,target_recovery_uses_qti_drm,true)
 

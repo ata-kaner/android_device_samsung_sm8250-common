@@ -8,6 +8,7 @@ allow hal_sensors_default vendor_sysfs_input:dir { open read search };
 set_prop(hal_sensors_default, sns_camera_light_prop)
 get_prop(hal_sensors_default, als_luma_prop)
 get_prop(hal_sensors_default, vendor_als_prop)
+get_prop(hal_sensors_default, vendor_sensors_prop)
 
 allow hal_sensors_default vendor_sysfs_sensors:dir r_dir_perms;
 allow hal_sensors_default vendor_sysfs_sensors:file rw_file_perms;

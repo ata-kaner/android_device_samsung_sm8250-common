@@ -11,3 +11,5 @@ allow hal_health_default sec_efs_file:file create_file_perms;
 rw_dir_file(hal_health_default, sysfs_batteryinfo)
 r_dir_file(hal_health_default, vendor_sysfs_battery_supply)
 allow hal_health_default sysfs_power:file r_file_perms;
+
+hal_client_domain(hal_health_default, hal_thermal)

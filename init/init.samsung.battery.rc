@@ -80,7 +80,7 @@ on boot
     chown system radio /sys/class/power_supply/battery/tx_firmware_result
     chown system radio /sys/class/power_supply/battery/batt_tx_firmware
     chown system radio /sys/class/power_supply/battery/batt_hv_wireless_status
-    chown system radio /sys/class/power_supply/battery/batt_hv_wireless_pad_ctrl
+    chown system system /sys/class/power_supply/battery/batt_hv_wireless_pad_ctrl
     chmod 0664 /sys/class/power_supply/battery/charge_otg_control
     chmod 0664 /sys/class/power_supply/battery/charge_uno_control
     chmod 0664 /sys/class/power_supply/battery/batt_wireless_firmware_update
@@ -331,7 +331,7 @@ on boot
     chmod 0660 /sys/class/power_supply/battery/boot_complete
     chown system radio /sys/class/power_supply/battery/batt_tune_wireless_vout_current
     chmod 0660 /sys/class/power_supply/battery/batt_tune_wireless_vout_current
-    chown system radio /sys/class/power_supply/battery/pd_disable
+    chown system system /sys/class/power_supply/battery/pd_disable
     chmod 0664 /sys/class/power_supply/battery/pd_disable
     chown system radio /sys/class/power_supply/battery/wc_param_info
     chmod 0440 /sys/class/power_supply/battery/wc_param_info

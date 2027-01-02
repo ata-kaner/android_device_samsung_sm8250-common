@@ -54,6 +54,7 @@ genfscon sysfs /power/cpufreq_max_limit          u:object_r:sysfs_power:s0
 genfscon sysfs /power/cpufreq_min_limit          u:object_r:sysfs_power:s0
 genfscon sysfs /power/cpufreq_table              u:object_r:sysfs_power:s0
 genfscon sysfs /power/over_limit                 u:object_r:sysfs_power:s0
+genfscon sysfs /power/rtc_status                 u:object_r:sysfs_power:s0
 
 # Sensors
 genfscon sysfs /devices/virtual/sensors/flip_cover_detector_sensor/factory_cover_status     u:object_r:vendor_sysfs_sensors:s0
